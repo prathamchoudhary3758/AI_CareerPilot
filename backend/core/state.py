@@ -67,6 +67,8 @@ class SessionStateManager:
                 "resume_data": None,
                 "target_job": None,
                 "analysis_results": None,
+                "resume_history": [],
+                "active_resume_id": None,
                 "matched_jobs": [],
                 "cover_letters": [],
                 "interview_session": None,
@@ -80,12 +82,58 @@ class SessionStateManager:
         if self._is_persistent_session(session_id) and key in {
             "resume_data",
             "analysis_results",
+            "resume_history",
+            "active_resume_id",
             "target_job",
             "validation",
             "layout_info",
             "interview_session",
         }:
             self._persist_sessions()
+            self._schedule_postgres_persist(session_id)
+
+    def _schedule_postgres_persist(self, session_id: str) -> None:
+        try:
+            from backend.core.database import is_postgres_active
+            if not is_postgres_active():
+                return
+            loop = asyncio.get_running_loop()
+            loop.create_task(self.persist_to_postgres(session_id))
+        except Exception:
+            pass
+
+    async def persist_to_postgres(self, session_id: str) -> None:
+        from backend.core.database import SessionModel, get_db_session, is_postgres_active
+        if not is_postgres_active():
+            return
+        session = self.get_session(session_id)
+        payload = {k: v for k, v in session.items() if k != "agent_events"}
+        try:
+            async with get_db_session() as db:
+                existing = await db.get(SessionModel, session_id)
+                if existing is not None:
+                    existing.data = payload
+                    existing.updated_at = datetime.now(timezone.utc)
+                else:
+                    db.add(SessionModel(session_id=session_id, data=payload))
+        except Exception:
+            pass
+
+    async def load_from_postgres(self) -> None:
+        from sqlalchemy import select
+        from backend.core.database import SessionModel, get_db_session, is_postgres_active
+        if not is_postgres_active():
+            return
+        try:
+            async with get_db_session() as db:
+                res = await db.execute(select(SessionModel))
+                for row in res.scalars().all():
+                    if isinstance(row.data, dict):
+                        loaded = dict(row.data)
+                        loaded.setdefault("agent_events", [])
+                        self._sessions[row.session_id] = loaded
+        except Exception:
+            pass
 
     async def broadcast_event(self, session_id: str, event_type: str, message: str, data: Optional[Dict[str, Any]] = None):
         """Record event and push to active SSE listeners."""
