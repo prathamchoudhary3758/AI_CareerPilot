@@ -18,13 +18,16 @@ import {
   EyeOff,
   Send,
 } from "lucide-react";
+import Link from "next/link";
 import {
   startCoPilotWithResume,
   applyWithCoPilot,
   fetchCandidateProfile,
+  fetchResumeAnalysis,
   fetchJobMatches,
   fetchInterviewQuestions,
   evaluateInterviewAnswer,
+  getUserSessionId,
   CoPilotStartResponse,
   CoPilotApplyResponse,
   InterviewQuestion,
@@ -41,6 +44,7 @@ export default function AutoCoPilotPage() {
   const [showAllJobs, setShowAllJobs] = useState(false);
 
   const [discovery, setDiscovery] = useState<CoPilotStartResponse | null>(null);
+  const [baselineAtsScore, setBaselineAtsScore] = useState<number | null>(null);
   const [result, setResult] = useState<CoPilotApplyResponse | null>(null);
   const [activeTab, setActiveTab] = useState<"resume" | "letter" | "interview">("resume");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -65,10 +69,10 @@ export default function AutoCoPilotPage() {
         setStep(2);
         setApplying(true);
         try {
-          const applied = await applyWithCoPilot(urlJobId, tone, "default-session", storedRaw);
+          const applied = await applyWithCoPilot(urlJobId, tone, getUserSessionId(), storedRaw);
           setResult(applied);
           // Load balanced 10 Tech + HR questions directly for the tailored job
-          const fullQs = await fetchInterviewQuestions("default-session", applied.selected_job.id, {
+          const fullQs = await fetchInterviewQuestions(getUserSessionId(), applied.selected_job.id, {
             count: 10,
             roundType: "both",
             append: false,
@@ -91,17 +95,23 @@ export default function AutoCoPilotPage() {
 
       // If user already uploaded a resume in session, preload Step 2 ranked jobs cleanly
       try {
-        const prof = await fetchCandidateProfile("default-session");
+        const sessionId = getUserSessionId();
+        const prof = await fetchCandidateProfile(sessionId);
         if (prof?.full_name) {
           if (typeof window !== "undefined" && prof.raw_text) {
             localStorage.setItem("career_copilot_raw_text", prof.raw_text);
           }
-          const matches = await fetchJobMatches({ sessionId: "default-session" });
+          const [matches, analysisRes] = await Promise.all([
+            fetchJobMatches({ sessionId }),
+            fetchResumeAnalysis(sessionId).catch(() => null),
+          ]);
+          const normalScore = analysisRes?.score_breakdown?.overall_score ?? null;
+          setBaselineAtsScore(normalScore);
           setDiscovery({
-            session_id: "default-session",
+            session_id: sessionId,
             status: "awaiting_job_selection",
             candidate_name: prof.full_name,
-            resume_score: matches[0]?.match_percentage || 60,
+            resume_score: normalScore ?? matches[0]?.match_percentage ?? 60,
             matched_jobs: matches,
             trace: [],
           });
@@ -123,10 +133,11 @@ export default function AutoCoPilotPage() {
     setErrorMsg("");
     setUploading(true);
     try {
-      const res = await startCoPilotWithResume(file, "default-session");
+      const res = await startCoPilotWithResume(file, getUserSessionId());
       setDiscovery(res);
+      setBaselineAtsScore(res.resume_score);
       try {
-        const prof = await fetchCandidateProfile("default-session");
+        const prof = await fetchCandidateProfile(getUserSessionId());
         if (typeof window !== "undefined") {
           localStorage.setItem("career_copilot_filename", file.name);
           if (prof.raw_text) {
@@ -151,8 +162,8 @@ export default function AutoCoPilotPage() {
     try {
       const storedRaw =
         typeof window !== "undefined" ? localStorage.getItem("career_copilot_raw_text") || undefined : undefined;
-      const res = await applyWithCoPilot(jobId, tone, "default-session", storedRaw);
-      const fullQs = await fetchInterviewQuestions("default-session", res.selected_job.id, {
+      const res = await applyWithCoPilot(jobId, tone, getUserSessionId(), storedRaw);
+      const fullQs = await fetchInterviewQuestions(getUserSessionId(), res.selected_job.id, {
         count: 10,
         roundType: "both",
         append: false,
@@ -172,7 +183,7 @@ export default function AutoCoPilotPage() {
     setLoadingMoreQs(true);
     try {
       const roundParam = interviewRoundFilter === "all" ? "both" : interviewRoundFilter;
-      const updated = await fetchInterviewQuestions("default-session", result.selected_job.id, {
+      const updated = await fetchInterviewQuestions(getUserSessionId(), result.selected_job.id, {
         count: addCount,
         roundType: roundParam,
         append: true,
@@ -191,7 +202,7 @@ export default function AutoCoPilotPage() {
     setEvaluatingId(q.id);
     try {
       const ev = await evaluateInterviewAnswer(q.id, draft, {
-        sessionId: "default-session",
+        sessionId: getUserSessionId(),
         questionText: q.question,
       });
       setEvalMap((prev) => ({ ...prev, [q.id]: ev }));
@@ -360,17 +371,28 @@ export default function AutoCoPilotPage() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-[11px] font-medium text-slate-500">Letter Tone:</span>
-                <select
-                  value={tone}
-                  onChange={(e) => setTone(e.target.value)}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 font-medium"
-                >
-                  <option value="professional">Professional</option>
-                  <option value="enthusiastic">Engaged</option>
-                  <option value="concise">Concise</option>
-                </select>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                {(baselineAtsScore ?? discovery.resume_score) !== null && (
+                  <Link
+                    href="/resume"
+                    title="View full ATS audit breakdown"
+                    className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs font-semibold text-slate-800 transition-colors"
+                  >
+                    Normal ATS Score: {baselineAtsScore ?? discovery.resume_score}%
+                  </Link>
+                )}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-slate-500">Letter Tone:</span>
+                  <select
+                    value={tone}
+                    onChange={(e) => setTone(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 font-medium"
+                  >
+                    <option value="professional">Professional</option>
+                    <option value="enthusiastic">Engaged</option>
+                    <option value="concise">Concise</option>
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -504,6 +526,15 @@ export default function AutoCoPilotPage() {
                     <span>Open Job Page & Apply</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
+                )}
+                {(baselineAtsScore ?? discovery?.resume_score) !== undefined && (
+                  <Link
+                    href="/resume"
+                    title="View full baseline ATS score breakdown"
+                    className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 text-xs font-semibold text-slate-800 transition-colors"
+                  >
+                    Normal ATS Score: {baselineAtsScore ?? discovery?.resume_score}%
+                  </Link>
                 )}
                 <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
                   Tailored ATS Score: {result.tailored_resume.new_ats_score}%
