@@ -484,3 +484,154 @@ export async function applyWithCoPilot(
   }
   return res.json();
 }
+
+// --- JWT Authentication ---
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  user: AuthUser;
+}
+
+const AUTH_TOKEN_KEY = "career_copilot_jwt";
+const AUTH_USER_KEY = "career_copilot_user";
+
+export function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(AUTH_TOKEN_KEY);
+}
+
+export function getStoredUser(): AuthUser | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem(AUTH_USER_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AuthUser;
+  } catch {
+    return null;
+  }
+}
+
+export function getUserSessionId(): string {
+  const user = getStoredUser();
+  if (user?.id) {
+    return `user-${user.id}`;
+  }
+  return "default-session";
+}
+
+export function saveAuthSession(data: AuthTokenResponse): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(AUTH_TOKEN_KEY, data.access_token);
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
+}
+
+export function clearAuthSession(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_USER_KEY);
+  localStorage.removeItem("career_copilot_raw_text");
+  localStorage.removeItem("career_copilot_filename");
+}
+
+export async function registerUser(
+  username: string,
+  email: string,
+  password: string
+): Promise<AuthTokenResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, email, password }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Registration failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function loginUser(
+  email: string,
+  password: string,
+  username?: string
+): Promise<AuthTokenResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email,
+      password,
+      username: username?.trim() || undefined,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Login failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchCurrentUser(token: string): Promise<AuthUser> {
+  const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error("Session expired or invalid");
+  }
+  return res.json();
+}
+
+// --- Multi-Resume History & Switching ---
+
+export interface UploadedResumeMeta {
+  id: string;
+  filename: string;
+  candidate_name: string;
+  headline: string;
+  ats_score: number;
+  uploaded_at: string;
+}
+
+export interface ResumeListResponse {
+  total_count: number;
+  active_resume_id: string | null;
+  resumes: UploadedResumeMeta[];
+}
+
+export async function fetchUploadedResumes(
+  sessionId: string = getUserSessionId()
+): Promise<ResumeListResponse> {
+  const res = await fetch(`${API_BASE_URL}/api/resume/list/${sessionId}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    return { total_count: 0, active_resume_id: null, resumes: [] };
+  }
+  return res.json();
+}
+
+export async function switchActiveResume(
+  resumeId: string,
+  sessionId: string = getUserSessionId()
+): Promise<{ status: string; active_resume_id: string; filename: string; candidate_name?: string }> {
+  const res = await fetch(`${API_BASE_URL}/api/resume/switch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, resume_id: resumeId }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to switch resume (${res.status})`);
+  }
+  return res.json();
+}
