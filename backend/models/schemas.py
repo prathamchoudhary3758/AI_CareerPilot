@@ -246,3 +246,30 @@ class CoPilotApplyResponse(BaseModel):
     interview_questions: List[InterviewQuestion] = Field(default_factory=list)
     trace: List[PipelineNodeTrace] = Field(default_factory=list)
     total_duration_ms: float
+
+
+# --- Authentication (JWT) Models ---
+class AuthRegisterRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=60)
+    email: str = Field(..., min_length=3, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+    username: Optional[str] = None
+
+
+class AuthUserResponse(BaseModel):
+    id: str
+    username: str
+    email: str
+    created_at: str
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: AuthUserResponse
