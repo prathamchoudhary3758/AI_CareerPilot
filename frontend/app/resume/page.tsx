@@ -22,6 +22,7 @@ import {
   fetchResumeAnalysis,
   uploadResume,
   analyzeResumeText,
+  getUserSessionId,
   ResumeAnalysisResult
 } from "@/lib/api";
 
@@ -101,7 +102,7 @@ export default function ResumePage() {
     setErrorMessage("");
     setStatusMessage("Checking for uploaded resume in session...");
     try {
-      const existing = await fetchResumeAnalysis("default-session");
+      const existing = await fetchResumeAnalysis(getUserSessionId());
       setAnalysis(existing);
       const savedName = typeof window !== "undefined" ? localStorage.getItem("career_copilot_filename") : null;
       if (typeof window !== "undefined" && existing.profile?.raw_text) {
@@ -165,7 +166,7 @@ export default function ResumePage() {
           : activeJob.requirements;
         const result = await uploadResume(
           file,
-          "default-session",
+          getUserSessionId(),
           targetTitle,
           targetDesc,
           targetReqs
@@ -201,7 +202,7 @@ export default function ResumePage() {
     try {
       const job = PRESET_JOBS[index];
       const result = await analyzeResumeText({
-        sessionId: "default-session",
+        sessionId: getUserSessionId(),
         targetJobTitle: job.title,
         targetJobDescription: job.description,
         targetRequirements: job.requirements,
@@ -231,7 +232,7 @@ export default function ResumePage() {
         .filter(Boolean);
 
       const result = await analyzeResumeText({
-        sessionId: "default-session",
+        sessionId: getUserSessionId(),
         targetJobTitle: customTitle.trim(),
         targetJobDescription: customDescription.trim() || customTitle.trim(),
         targetRequirements: parsedReqs,

@@ -20,12 +20,13 @@ import {
   ChevronUp,
   User
 } from "lucide-react";
-import { fetchJobMatches, selectTargetJob, fetchCandidateProfile, JobMatchResult, CandidateProfile } from "@/lib/api";
+import { fetchJobMatches, selectTargetJob, fetchCandidateProfile, getUserSessionId, JobMatchResult, CandidateProfile } from "@/lib/api";
 import Link from "next/link";
 
 export default function JobsPage() {
   const [jobs, setJobs] = useState<JobMatchResult[]>([]);
   const [candidate, setCandidate] = useState<CandidateProfile | null>(null);
+  const [needsResume, setNeedsResume] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [remoteOnly, setRemoteOnly] = useState<boolean>(false);
@@ -37,16 +38,27 @@ export default function JobsPage() {
   const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    loadCandidateProfile();
-    loadJobs();
+    const init = async () => {
+      const prof = await loadCandidateProfile();
+      if (prof) {
+        await loadJobs();
+      } else {
+        setLoading(false);
+      }
+    };
+    init();
   }, []);
 
-  const loadCandidateProfile = async () => {
+  const loadCandidateProfile = async (): Promise<CandidateProfile | null> => {
     try {
-      const prof = await fetchCandidateProfile("default-session");
+      const prof = await fetchCandidateProfile(getUserSessionId());
       setCandidate(prof);
+      setNeedsResume(false);
+      return prof;
     } catch {
-      // If no profile uploaded yet, backend defaults to demo profile
+      setCandidate(null);
+      setNeedsResume(true);
+      return null;
     }
   };
 
@@ -64,7 +76,7 @@ export default function JobsPage() {
       const ind = filterIndia !== undefined ? filterIndia : indiaOnly;
 
       const data = await fetchJobMatches({
-        sessionId: "default-session",
+        sessionId: getUserSessionId(),
         query: q || undefined,
         location: ind ? "India" : undefined,
         remoteOnly: r,
@@ -108,7 +120,7 @@ export default function JobsPage() {
   const handleSelectJob = async (jobId: string, jobTitle: string) => {
     setSelectingId(jobId);
     try {
-      await selectTargetJob(jobId, "default-session");
+      await selectTargetJob(jobId, getUserSessionId());
       setSelectedJobId(jobId);
       setNotification(`Target role set to '${jobTitle}'.`);
       setTimeout(() => setNotification(""), 3500);
@@ -131,6 +143,34 @@ export default function JobsPage() {
     if (pct >= 70) return "bg-blue-50 text-blue-800 border-blue-200";
     return "bg-slate-100 text-slate-700 border-slate-200";
   };
+
+  if (!loading && needsResume) {
+    return (
+      <div className="max-w-xl mx-auto mt-10 bg-white p-8 rounded-xl border border-slate-200 shadow-xs text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center mx-auto">
+          <User className="w-6 h-6" />
+        </div>
+        <h1 className="text-xl font-bold text-slate-900">Upload Your Resume First</h1>
+        <p className="text-sm text-slate-600">
+          Job matching ranks open roles against your actual skills and experience. Upload your resume to unlock personalized matches.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <Link
+            href="/copilot"
+            className="px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition-colors"
+          >
+            Start Auto Co-Pilot
+          </Link>
+          <Link
+            href="/resume"
+            className="px-4 py-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm font-medium transition-colors"
+          >
+            Upload on Resume Review
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">

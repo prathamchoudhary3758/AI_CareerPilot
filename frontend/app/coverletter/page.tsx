@@ -12,10 +12,13 @@ import {
   Briefcase,
   MessageSquare,
 } from "lucide-react";
+import Link from "next/link";
 import {
   generateCoverLetter,
   verifyCoverLetter,
   fetchJobById,
+  fetchCandidateProfile,
+  getUserSessionId,
   CoverLetterResult,
   CoverLetterVerifyResult,
 } from "@/lib/api";
@@ -28,6 +31,8 @@ export default function CoverLetterPage() {
   const [showCustomJD, setShowCustomJD] = useState<boolean>(false);
 
   const [loading, setLoading] = useState<boolean>(false);
+  const [checkingProfile, setCheckingProfile] = useState<boolean>(true);
+  const [needsResume, setNeedsResume] = useState<boolean>(false);
   const [verifying, setVerifying] = useState<boolean>(false);
   const [result, setResult] = useState<CoverLetterResult | null>(null);
   const [verifyResult, setVerifyResult] = useState<CoverLetterVerifyResult | null>(null);
@@ -45,6 +50,10 @@ export default function CoverLetterPage() {
         .then((job) => setTargetLabel(`${job.title} — ${job.company}`))
         .catch(() => {});
     }
+    fetchCandidateProfile(getUserSessionId())
+      .then(() => setNeedsResume(false))
+      .catch(() => setNeedsResume(true))
+      .finally(() => setCheckingProfile(false));
   }, []);
 
   const handleGenerate = async () => {
@@ -52,7 +61,7 @@ export default function CoverLetterPage() {
     setVerifyResult(null);
     try {
       const data = await generateCoverLetter(tone, {
-        sessionId: "default-session",
+        sessionId: getUserSessionId(),
         jobId,
         customJobDescription: customJD.trim() || undefined,
       });
@@ -74,7 +83,7 @@ export default function CoverLetterPage() {
     if (!content.trim()) return;
     setVerifying(true);
     try {
-      const res = await verifyCoverLetter(content, { sessionId: "default-session", jobId });
+      const res = await verifyCoverLetter(content, { sessionId: getUserSessionId(), jobId });
       setVerifyResult(res);
     } catch (err) {
       console.error(err);
@@ -115,6 +124,34 @@ export default function CoverLetterPage() {
   const flaggedItems = verifyResult
     ? verifyResult.flagged_inconsistencies
     : result?.flagged_inconsistencies ?? [];
+
+  if (!checkingProfile && needsResume) {
+    return (
+      <div className="max-w-xl mx-auto mt-10 bg-white p-8 rounded-xl border border-slate-200 shadow-xs text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center mx-auto">
+          <PenTool className="w-6 h-6" />
+        </div>
+        <h1 className="text-xl font-bold text-slate-900">Upload Your Resume First</h1>
+        <p className="text-sm text-slate-600">
+          Cover letters and fact-check guardrails are grounded in your verified resume. Upload your resume to draft tailored materials.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <Link
+            href="/copilot"
+            className="px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition-colors"
+          >
+            Start Auto Co-Pilot
+          </Link>
+          <Link
+            href="/resume"
+            className="px-4 py-2.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm font-medium transition-colors"
+          >
+            Upload on Resume Review
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
