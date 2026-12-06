@@ -1,6 +1,7 @@
 import os
 from functools import lru_cache
 from typing import List
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -39,6 +40,34 @@ class Settings(BaseSettings):
     
     # Storage / DB Paths
     chroma_db_dir: str = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "chroma")
+    database_url: str = ""
+
+    # JWT Authentication
+    jwt_secret_key: str = "career-copilot-dev-jwt-secret-key-change-in-production"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 10080  # 7 days
+
+    @property
+    def async_database_url(self) -> str:
+        """Normalize postgres:// or postgresql:// URLs to postgresql+asyncpg:// and adapt Neon SSL params."""
+        url = (self.database_url or "").strip()
+        if not url:
+            return ""
+        if url.startswith("postgres://"):
+            url = "postgresql+asyncpg://" + url[len("postgres://"):]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+asyncpg://" + url[len("postgresql://"):]
+
+        parsed = urlparse(url)
+        if parsed.query:
+            params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+            sslmode = params.pop("sslmode", None)
+            params.pop("channel_binding", None)
+            if sslmode and "ssl" not in params:
+                params["ssl"] = sslmode
+            new_query = urlencode(params)
+            url = urlunparse(parsed._replace(query=new_query))
+        return url
 
 @lru_cache()
 def get_settings() -> Settings:
