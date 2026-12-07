@@ -1,12 +1,26 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Briefcase, Terminal } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Briefcase, Terminal, LogOut, User } from "lucide-react";
 import BackendStatusBadge from "./BackendStatusBadge";
+import ResumeSwitcher from "./ResumeSwitcher";
+import { AuthUser, clearAuthSession, getStoredUser } from "@/lib/api";
 
 export default function Navbar() {
   const pathname = usePathname();
+  const router = useRouter();
+  const [user, setUser] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    setUser(getStoredUser());
+  }, [pathname]);
+
+  const handleLogout = () => {
+    clearAuthSession();
+    router.replace("/login");
+  };
 
   const navLinks = [
     { href: "/", label: "Overview" },
@@ -60,6 +74,7 @@ export default function Navbar() {
 
         {/* Status & Docs */}
         <div className="flex items-center gap-2.5">
+          <ResumeSwitcher />
           <BackendStatusBadge />
           <a
             href="http://127.0.0.1:8000/docs"
@@ -70,6 +85,23 @@ export default function Navbar() {
             <Terminal className="w-3.5 h-3.5 text-slate-500" />
             <span>API Docs</span>
           </a>
+          {user && (
+            <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+              <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 text-xs font-medium text-slate-700">
+                <User className="w-3.5 h-3.5 text-slate-500" />
+                <span>{user.username}</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Sign out"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </header>

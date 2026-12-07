@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Send,
   CheckCircle2,
@@ -11,7 +11,9 @@ import {
   Plus,
   Eye,
   EyeOff,
+  UploadCloud,
 } from "lucide-react";
+import Link from "next/link";
 import {
   fetchInterviewQuestions,
   evaluateInterviewAnswer,
@@ -19,6 +21,9 @@ import {
   fetchJobById,
   fetchJobMatches,
   selectTargetJob,
+  fetchCandidateProfile,
+  uploadResume,
+  getUserSessionId,
   InterviewQuestion,
   InterviewEvaluation,
   JobMatchResult,
@@ -26,6 +31,12 @@ import {
 
 export default function InterviewPage() {
   const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
+  const [checkingProfile, setCheckingProfile] = useState<boolean>(true);
+  const [needsResume, setNeedsResume] = useState<boolean>(false);
+  const [uploadingResume, setUploadingResume] = useState<boolean>(false);
+  const [uploadError, setUploadError] = useState<string>("");
+  const [targetRoleInput, setTargetRoleInput] = useState<string>("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [matchedJobs, setMatchedJobs] = useState<JobMatchResult[]>([]);
   const [activeQuestionId, setActiveQuestionId] = useState<string>("");
   const [roundFilter, setRoundFilter] = useState<"all" | "technical" | "hr">("all");
@@ -42,21 +53,33 @@ export default function InterviewPage() {
     const params = new URLSearchParams(window.location.search);
     const urlJobId = params.get("jobId") || undefined;
     setActiveJobId(urlJobId);
-    if (urlJobId) {
-      fetchJobById(urlJobId)
-        .then((job) => setTargetLabel(`${job.title} — ${job.company}`))
-        .catch(() => {});
-    }
-    fetchJobMatches({ sessionId: "default-session" })
-      .then((jobs) => {
-        setMatchedJobs(jobs);
-        if (!urlJobId && jobs.length > 0) {
-          setActiveJobId(jobs[0].job.id);
-          setTargetLabel(`${jobs[0].job.title} — ${jobs[0].job.company}`);
+    const sessionId = getUserSessionId();
+
+    fetchCandidateProfile(sessionId)
+      .then(() => {
+        setNeedsResume(false);
+        if (urlJobId) {
+          fetchJobById(urlJobId)
+            .then((job) => setTargetLabel(`${job.title} — ${job.company}`))
+            .catch(() => {});
         }
+        fetchJobMatches({ sessionId })
+          .then((jobs) => {
+            setMatchedJobs(jobs);
+            if (!urlJobId && jobs.length > 0) {
+              setActiveJobId(jobs[0].job.id);
+              setTargetLabel(`${jobs[0].job.title} — ${jobs[0].job.company}`);
+            }
+          })
+          .catch(() => {});
+        loadQuestions(urlJobId, 10);
       })
-      .catch(() => {});
-    loadQuestions(urlJobId, 10);
+      .catch(() => {
+        setNeedsResume(true);
+      })
+      .finally(() => {
+        setCheckingProfile(false);
+      });
   }, []);
 
   const handleSelectRoleChange = async (newJobId: string) => {
@@ -68,7 +91,7 @@ export default function InterviewPage() {
       setTargetLabel(`${chosen.job.title} — ${chosen.job.company}`);
     }
     try {
-      await selectTargetJob(newJobId, "default-session");
+      await selectTargetJob(newJobId, getUserSessionId());
     } catch {
       // Proceed cleanly to load role-tailored questions
     }
@@ -77,7 +100,7 @@ export default function InterviewPage() {
 
   const loadQuestions = async (jobId?: string, count: number = 10) => {
     try {
-      const qs = await fetchInterviewQuestions("default-session", jobId, {
+      const qs = await fetchInterviewQuestions(getUserSessionId(), jobId, {
         count,
         roundType: "both",
         append: false,
@@ -86,7 +109,7 @@ export default function InterviewPage() {
       if (qs.length > 0) {
         setActiveQuestionId(qs[0].id);
       }
-      const sess = await fetchInterviewSession("default-session");
+      const sess = await fetchInterviewSession(getUserSessionId());
       if (sess.overall_readiness_score !== undefined && sess.overall_readiness_score !== null) {
         setOverallReadiness(sess.overall_readiness_score);
       }
@@ -102,7 +125,7 @@ export default function InterviewPage() {
     setLoadingMore(true);
     try {
       const roundParam = roundFilter === "all" ? "both" : roundFilter;
-      const updated = await fetchInterviewQuestions("default-session", activeJobId, {
+      const updated = await fetchInterviewQuestions(getUserSessionId(), activeJobId, {
         count: addCount,
         roundType: roundParam,
         append: true,
@@ -130,11 +153,11 @@ export default function InterviewPage() {
     setEvaluating(true);
     try {
       const res = await evaluateInterviewAnswer(currentQ.id, answer, {
-        sessionId: "default-session",
+        sessionId: getUserSessionId(),
         questionText: currentQ.question,
       });
       setEvaluation(res);
-      const sess = await fetchInterviewSession("default-session");
+      const sess = await fetchInterviewSession(getUserSessionId());
       if (sess.overall_readiness_score !== undefined && sess.overall_readiness_score !== null) {
         setOverallReadiness(sess.overall_readiness_score);
       }
@@ -145,6 +168,45 @@ export default function InterviewPage() {
     }
   };
 
+  const handleDirectResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingResume(true);
+    setUploadError("");
+    const sessionId = getUserSessionId();
+    const desiredRole = targetRoleInput.trim() || undefined;
+    try {
+      const analysis = await uploadResume(file, sessionId, desiredRole);
+      if (typeof window !== "undefined") {
+        localStorage.setItem("career_copilot_filename", file.name);
+        if (analysis.profile?.raw_text) {
+          localStorage.setItem("career_copilot_raw_text", analysis.profile.raw_text);
+        }
+      }
+      const jobs = await fetchJobMatches({ sessionId }).catch(() => [] as JobMatchResult[]);
+      setMatchedJobs(jobs);
+      let chosenJobId: string | undefined = undefined;
+      if (!desiredRole && jobs.length > 0) {
+        chosenJobId = jobs[0].job.id;
+        setActiveJobId(chosenJobId);
+        setTargetLabel(`${jobs[0].job.title} — ${jobs[0].job.company}`);
+        await selectTargetJob(chosenJobId, sessionId).catch(() => {});
+      } else if (desiredRole) {
+        setActiveJobId(undefined);
+        setTargetLabel(desiredRole);
+      }
+      setEvaluation(null);
+      setAnswer("");
+      await loadQuestions(chosenJobId, 10);
+      setNeedsResume(false);
+    } catch (err: unknown) {
+      setUploadError(err instanceof Error ? err.message : "Failed to process uploaded resume.");
+    } finally {
+      setUploadingResume(false);
+      e.target.value = "";
+    }
+  };
+
   const getRoundBadge = (roundType?: string) =>
     roundType === "hr"
       ? "bg-purple-50 text-purple-800 border-purple-200"
@@ -152,6 +214,79 @@ export default function InterviewPage() {
 
   const getRoundLabel = (roundType?: string) =>
     roundType === "hr" ? "HR Round" : "Tech Round";
+
+  if (!checkingProfile && needsResume) {
+    return (
+      <div className="max-w-xl mx-auto mt-8 bg-white p-8 rounded-xl border border-slate-200 shadow-xs space-y-5">
+        <div className="text-center space-y-2">
+          <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center mx-auto">
+            <Award className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold text-slate-900">Upload Resume for Interview Practice</h1>
+          <p className="text-sm text-slate-600">
+            Upload your resume directly here to generate Technical &amp; HR round STAR questions tailored to your background and target role.
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="interview-role-input" className="block text-xs font-medium text-slate-700">
+            Target Job Role <span className="text-slate-400 font-normal">(optional — leave blank to auto-match live roles)</span>
+          </label>
+          <input
+            id="interview-role-input"
+            type="text"
+            value={targetRoleInput}
+            onChange={(e) => setTargetRoleInput(e.target.value)}
+            placeholder="e.g. Full-Stack Engineer, Data Scientist, Backend Developer"
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900"
+          />
+        </div>
+
+        {uploadError && (
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+            <span>{uploadError}</span>
+          </div>
+        )}
+
+        <label className="border-2 border-dashed border-slate-300 hover:border-slate-400 rounded-xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors bg-slate-50 hover:bg-slate-100/60">
+          <input
+            type="file"
+            accept=".pdf,.docx,.txt"
+            className="hidden"
+            onChange={handleDirectResumeUpload}
+            disabled={uploadingResume}
+          />
+          <div className="w-11 h-11 rounded-full bg-white border border-slate-200 flex items-center justify-center mb-3 shadow-xs">
+            {uploadingResume ? (
+              <RefreshCw className="w-5 h-5 text-slate-700 animate-spin" />
+            ) : (
+              <UploadCloud className="w-5 h-5 text-slate-700" />
+            )}
+          </div>
+          <p className="text-sm font-semibold text-slate-900">
+            {uploadingResume
+              ? "Analyzing resume & generating tailored interview questions..."
+              : "Click to upload resume (PDF, DOCX, or TXT)"}
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Generates 10 Tech + HR round questions grounded in your resume &amp; target job
+          </p>
+        </label>
+
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-1 text-xs text-slate-500">
+          <span>Or open:</span>
+          <Link href="/copilot" className="text-slate-700 font-medium hover:underline">
+            Auto Co-Pilot
+          </Link>
+          <span>•</span>
+          <Link href="/resume" className="text-slate-700 font-medium hover:underline">
+            Resume Review
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 pb-12">
@@ -198,6 +333,27 @@ export default function InterviewPage() {
               <span>Session Readiness: {overallReadiness}/100</span>
             </div>
           )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt"
+            className="hidden"
+            onChange={handleDirectResumeUpload}
+            disabled={uploadingResume}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploadingResume}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-xs font-medium text-slate-700 shadow-xs transition-colors cursor-pointer"
+          >
+            {uploadingResume ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <UploadCloud className="w-3.5 h-3.5" />
+            )}
+            <span>{uploadingResume ? "Uploading..." : "Upload Resume"}</span>
+          </button>
         </div>
       </div>
 

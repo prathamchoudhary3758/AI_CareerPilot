@@ -1,6 +1,9 @@
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 import json
+import uuid
+from datetime import datetime, timezone
 from typing import Optional, List
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from pydantic import BaseModel
 from backend.models.schemas import (
     ResumeAnalysisResult,
     ResumeAnalysisRequest,
@@ -103,8 +106,128 @@ async def upload_resume(
     analysis_result.validation = validation
     session_manager.update_session(session_id, "validation", validation.model_dump())
     session_manager.update_session(session_id, "analysis_results", analysis_result.model_dump())
+    record_resume_in_history(
+        session_id=session_id,
+        filename=file.filename,
+        analysis_result=analysis_result,
+        validation=validation,
+        layout_info=layout_info,
+    )
 
     return analysis_result
+
+
+class SwitchResumeRequest(BaseModel):
+    session_id: str = "default-session"
+    resume_id: str
+
+
+def record_resume_in_history(
+    session_id: str,
+    filename: str,
+    analysis_result: ResumeAnalysisResult,
+    validation: Optional[ResumeValidationResult] = None,
+    layout_info: Optional[dict] = None,
+) -> str:
+    """Save an uploaded resume entry into the session's resume_history and mark it active."""
+    session = session_manager.get_session(session_id)
+    history = list(session.get("resume_history") or [])
+    resume_id = f"res-{uuid.uuid4().hex[:10]}"
+    entry = {
+        "id": resume_id,
+        "filename": filename or f"{analysis_result.profile.full_name}.pdf",
+        "candidate_name": analysis_result.profile.full_name,
+        "headline": analysis_result.profile.headline or "Candidate Profile",
+        "ats_score": analysis_result.score_breakdown.overall_score,
+        "uploaded_at": datetime.now(timezone.utc).isoformat(),
+        "profile": analysis_result.profile.model_dump(),
+        "analysis_results": analysis_result.model_dump(),
+        "validation": validation.model_dump() if validation else None,
+        "layout_info": layout_info,
+    }
+    history.insert(0, entry)
+    session_manager.update_session(session_id, "resume_history", history)
+    session_manager.update_session(session_id, "active_resume_id", resume_id)
+    return resume_id
+
+
+def _ensure_history_backfilled(session_id: str) -> tuple[list, Optional[str]]:
+    session = session_manager.get_session(session_id)
+    history = list(session.get("resume_history") or [])
+    active_id = session.get("active_resume_id")
+    if not history and session.get("resume_data"):
+        prof = session["resume_data"]
+        an = session.get("analysis_results")
+        ats = (an.get("score_breakdown", {}) or {}).get("overall_score", 0) if isinstance(an, dict) else 0
+        resume_id = f"res-{uuid.uuid4().hex[:10]}"
+        history = [{
+            "id": resume_id,
+            "filename": f"{prof.get('full_name', 'Resume')} (Session)",
+            "candidate_name": prof.get("full_name", "Candidate"),
+            "headline": prof.get("headline") or "Candidate Profile",
+            "ats_score": ats,
+            "uploaded_at": session.get("created_at") or datetime.now(timezone.utc).isoformat(),
+            "profile": prof,
+            "analysis_results": an,
+            "validation": session.get("validation"),
+            "layout_info": session.get("layout_info"),
+        }]
+        active_id = resume_id
+        session_manager.update_session(session_id, "resume_history", history)
+        session_manager.update_session(session_id, "active_resume_id", active_id)
+    return history, active_id
+
+
+@router.get("/list/{session_id}")
+async def list_uploaded_resumes(session_id: str):
+    """Return total count and metadata for all resumes uploaded in this user's session."""
+    history, active_id = _ensure_history_backfilled(session_id)
+    items = [
+        {
+            "id": item["id"],
+            "filename": item["filename"],
+            "candidate_name": item.get("candidate_name", "Candidate"),
+            "headline": item.get("headline", ""),
+            "ats_score": item.get("ats_score", 0),
+            "uploaded_at": item.get("uploaded_at", ""),
+        }
+        for item in history
+    ]
+    return {
+        "total_count": len(items),
+        "active_resume_id": active_id,
+        "resumes": items,
+    }
+
+
+@router.post("/switch")
+async def switch_active_resume(request: SwitchResumeRequest):
+    """Switch the active resume for a session and clear stale job/interview caches."""
+    history, _ = _ensure_history_backfilled(request.session_id)
+    target = next((item for item in history if item["id"] == request.resume_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Selected resume not found in session history.")
+
+    session_manager.update_session(request.session_id, "active_resume_id", target["id"])
+    session_manager.update_session(request.session_id, "resume_data", target["profile"])
+    if target.get("analysis_results"):
+        session_manager.update_session(request.session_id, "analysis_results", target["analysis_results"])
+    if target.get("validation"):
+        session_manager.update_session(request.session_id, "validation", target["validation"])
+    if target.get("layout_info"):
+        session_manager.update_session(request.session_id, "layout_info", target["layout_info"])
+
+    # Clear derived caches so Jobs & Interview refresh for the newly selected resume
+    session_manager.update_session(request.session_id, "matched_jobs", [])
+    session_manager.update_session(request.session_id, "target_job", None)
+    session_manager.update_session(request.session_id, "interview_session", None)
+
+    return {
+        "status": "switched",
+        "active_resume_id": target["id"],
+        "filename": target["filename"],
+        "candidate_name": target.get("candidate_name"),
+    }
 
 
 @router.post("/analyze", response_model=ResumeAnalysisResult)

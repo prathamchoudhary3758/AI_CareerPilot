@@ -11,6 +11,7 @@ from backend.agents.orchestrator import orchestrator
 from backend.core.state import session_manager
 from backend.tools.pdf_parser import extract_text_from_bytes
 from backend.tools.resume_validator import validate_resume_document
+from backend.api.routes.resume import record_resume_in_history
 
 router = APIRouter(prefix="/pipeline", tags=["Pipeline Orchestrator"])
 
@@ -62,9 +63,20 @@ async def copilot_upload_and_discover(
     if not validation.is_resume:
         raise HTTPException(status_code=422, detail=validation.reason)
 
-    return await orchestrator.start_autonomous_flow(
+    res = await orchestrator.start_autonomous_flow(
         raw_text, session_id=session_id, validation=validation
     )
+    sess = session_manager.get_session(session_id)
+    an = sess.get("analysis_results")
+    if isinstance(an, dict):
+        from backend.models.schemas import ResumeAnalysisResult
+        record_resume_in_history(
+            session_id=session_id,
+            filename=file.filename,
+            analysis_result=ResumeAnalysisResult(**an),
+            validation=validation,
+        )
+    return res
 
 
 @router.post("/copilot/apply", response_model=CoPilotApplyResponse)

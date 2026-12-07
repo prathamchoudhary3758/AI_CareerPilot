@@ -439,6 +439,17 @@ class InterviewPrepAgent:
         latest_exp = profile.experience[0] if profile.experience else None
         latest_context = f"{latest_exp.title} ({latest_exp.company})" if latest_exp else "your projects and skills"
 
+        # Build rich candidate resume context (projects, bullets, education, skills) for strictly grounded questions
+        exp_lines: List[str] = []
+        for exp in (profile.experience or [])[:4]:
+            bullets_str = " | ".join(b.strip() for b in (exp.bullets or [])[:3] if b.strip())
+            exp_lines.append(f"- {exp.title} at {exp.company}: {bullets_str}")
+        exp_context = "\n".join(exp_lines) if exp_lines else f"- {latest_context}"
+        edu_context = (
+            ", ".join(f"{e.degree} ({e.institution})" for e in (profile.education or [])[:2])
+            or "N/A"
+        )
+
         is_tech_role = bool(
             re.search(
                 r"\b(?:engineer|developer|devops|architect|sdet|qa|data\s+scientist|ml|ai|backend|frontend|full-stack|software)\b",
@@ -472,22 +483,31 @@ class InterviewPrepAgent:
             )
             q_data = await generate_json(
                 prompt=(
-                    f"Generate exactly {safe_count} tailored STAR interview questions as strict JSON for the role '{role_title}' at '{company}'.\n"
+                    f"Generate exactly {safe_count} highly relevant STAR interview questions as strict JSON for the target job '{role_title}' at '{company}'.\n"
                     f"Round distribution: {round_instruction}.\n"
-                    f"Role description: {job_desc[:600]}\n"
-                    f"Role requirements: {', '.join(reqs[:10])}\n"
-                    f"Candidate headline: {profile.headline or ''}\n"
-                    f"Candidate project/experience: {latest_context}\n"
-                    f"Candidate skills: {', '.join(s.name for s in profile.skills[:10])}\n"
-                    + (f"Do NOT repeat these existing questions: {avoid_snippet}\n" if avoid_snippet else "")
+                    f"TARGET JOB DESCRIPTION:\n{job_desc[:900]}\n"
+                    f"TARGET JOB REQUIREMENTS: {', '.join(reqs[:12])}\n\n"
+                    f"CANDIDATE RESUME PROFILE:\n"
+                    f"Name: {profile.full_name} | Headline: {profile.headline or ''}\n"
+                    f"Education: {edu_context}\n"
+                    f"Summary: {(profile.summary or '')[:350]}\n"
+                    f"Skills: {', '.join(s.name for s in profile.skills[:18])}\n"
+                    f"Experience & Projects:\n{exp_context[:1200]}\n\n"
+                    "CRITICAL RULES:\n"
+                    "1. Every question MUST be tailored specifically to BOTH the target job role/requirements AND the candidate's actual resume projects, experience bullets, or skills.\n"
+                    "2. Technical questions must reference specific technologies/skills from the job requirements and ask how the candidate's resume experience applies or bridges any skill gaps.\n"
+                    "3. HR/Behavioral questions must connect the candidate's real projects/teamwork/education to the target company and role.\n"
+                    "4. Every sample_answer must be a concrete 3-4 sentence STAR answer grounded strictly in the candidate's real resume facts (never invent fake companies or metrics).\n"
+                    + (f"5. Do NOT repeat these existing questions: {avoid_snippet}\n" if avoid_snippet else "")
                     + 'Return JSON: {"questions": [{"id": "q1", "question": "...", "category": "technical|role_specific|hr_behavioral", '
                     '"round_type": "technical|hr", "expected_competency": "...", '
                     '"sample_star_points": ["Situation: ...", "Task: ...", "Action: ...", "Result: ..."], '
                     '"sample_answer": "Full 3-4 sentence STAR model answer grounded cleanly in candidate facts."}]}'
                 ),
-                system_prompt="You are an expert interviewer conducting both Technical and HR rounds. Output strictly valid JSON.",
+                system_prompt="You are an expert technical and HR interviewer. Always ground every question in both the target job description and the candidate's actual resume. Output strictly valid JSON.",
                 temperature=0.35,
-                max_tokens=1600,
+                max_tokens=2800,
+                timeout=20.0,
             )
             raw_qs = q_data.get("questions") if isinstance(q_data, dict) else None
             if isinstance(raw_qs, list) and raw_qs:
@@ -611,34 +631,45 @@ class InterviewPrepAgent:
         expected_comp = matched_question.expected_competency if matched_question else ""
         sample_ans = matched_question.sample_answer if matched_question else ""
 
-        # Optional free LLM evaluation (Groq / Gemini / Grok) when configured
-        evaluation: Optional[InterviewAnswerEvaluation] = None
-        if get_active_llm_info()["configured_providers"] and q_text_resolved:
-            evaluation = await self._evaluate_with_llm(question_id, q_text_resolved, user_answer)
-
-        if evaluation is None:
-            # Compute separate all-MiniLM-L6-v2 raw cosine similarities (never boosting negative cosine)
-            sim_q: Optional[float] = None
-            sim_ref: Optional[float] = None
-            ans_clean = user_answer.strip()
-            if q_text_resolved and len(ans_clean.split()) >= 2:
-                try:
-                    ref_target = f"{expected_comp}. {sample_ans}".strip() if sample_ans else q_text_resolved
-                    ans_vec, q_vec, ref_vec = await get_embeddings([ans_clean, q_text_resolved, ref_target])
-                    sim_q = max(0.0, raw_cosine_similarity(ans_vec, q_vec))
-                    sim_ref = max(0.0, raw_cosine_similarity(ans_vec, ref_vec))
-                except Exception:
-                    sim_q = None
-                    sim_ref = None
-
+        # Short-circuit obvious gibberish/nonsense immediately with 0/100 before calling LLM
+        ans_clean = user_answer.strip()
+        ans_tokens = re.findall(r"[a-z0-9+#.]{2,}", ans_clean.lower())
+        if len(ans_clean) < 3 or len(ans_tokens) < 2 or all(not re.search(r"[aeiouy]", t) for t in ans_tokens if not t.isdigit()):
             evaluation = self._evaluate_with_rubric(
                 question_id=question_id,
                 user_answer=user_answer,
                 question_text=q_text_resolved or None,
                 sample_answer=sample_ans or None,
-                sim_q=sim_q,
-                sim_ref=sim_ref,
             )
+            evaluation.score = 0
+        else:
+            # Optional free LLM evaluation (Groq / Gemini / Grok) when configured
+            evaluation: Optional[InterviewAnswerEvaluation] = None
+            if get_active_llm_info()["configured_providers"] and q_text_resolved:
+                evaluation = await self._evaluate_with_llm(question_id, q_text_resolved, user_answer)
+
+            if evaluation is None:
+                # Compute separate all-MiniLM-L6-v2 raw cosine similarities (never boosting negative cosine)
+                sim_q: Optional[float] = None
+                sim_ref: Optional[float] = None
+                if q_text_resolved and len(ans_clean.split()) >= 2:
+                    try:
+                        ref_target = f"{expected_comp}. {sample_ans}".strip() if sample_ans else q_text_resolved
+                        ans_vec, q_vec, ref_vec = await get_embeddings([ans_clean, q_text_resolved, ref_target])
+                        sim_q = max(0.0, raw_cosine_similarity(ans_vec, q_vec))
+                        sim_ref = max(0.0, raw_cosine_similarity(ans_vec, ref_vec))
+                    except Exception:
+                        sim_q = None
+                        sim_ref = None
+
+                evaluation = self._evaluate_with_rubric(
+                    question_id=question_id,
+                    user_answer=user_answer,
+                    question_text=q_text_resolved or None,
+                    sample_answer=sample_ans or None,
+                    sim_q=sim_q,
+                    sim_ref=sim_ref,
+                )
 
         if not session.get("interview_session"):
             session["interview_session"] = InterviewSessionState(
@@ -772,10 +803,14 @@ class InterviewPrepAgent:
         sem_pts = 0
         combined_sim = 0.0
         if sim_q is not None or sim_ref is not None:
+            from backend.tools.embeddings import is_minilm_active
             sq = sim_q if sim_q is not None else 0.0
             sr = sim_ref if sim_ref is not None else sq
             combined_sim = 0.45 * sq + 0.55 * sr
-            sem_pts = int(round(min(1.0, max(0.0, (combined_sim - 0.11) / 0.44)) * 26))
+            if is_minilm_active():
+                sem_pts = int(round(min(1.0, max(0.0, (combined_sim - 0.11) / 0.44)) * 26))
+            else:
+                sem_pts = int(round(min(1.0, max(0.0, (combined_sim - 0.05) / 0.28)) * 26))
 
         # (b) Technical/Domain Specificity & Concept Coverage (0 - 22 pts)
         concept_pts = min(10, novel_ref_hits * 2) + min(12, len(set(domain_terms_hit)) * 4 + min(4, q_overlap))
@@ -803,24 +838,27 @@ class InterviewPrepAgent:
         # Explicit accuracy guardrails
         low_relevance = False
         if is_gibberish:
-            score = min(score, 15)
+            score = 0
             low_relevance = True
         elif is_refusal:
-            score = min(score, 18)
+            score = 0
             low_relevance = True
         elif misconception:
-            score = min(score, 22)
+            score = min(score, 15)
             low_relevance = True
         elif is_echo:
-            score = min(score, 26)
+            score = min(score, 20)
             low_relevance = True
         elif (sim_q is not None and sim_ref is not None) and (sim_ref < 0.20 and sim_q < 0.20 and q_overlap == 0 and len(domain_terms_hit) == 0):
-            score = min(score, 34)
+            score = min(score, 30)
+            low_relevance = True
+        elif question_text and q_overlap == 0 and len(domain_terms_hit) == 0 and novel_ref_hits == 0 and (sim_ref is None or sim_ref < 0.28):
+            score = min(score, 30)
             low_relevance = True
         elif len(novel_tokens) < 8 and len(domain_terms_hit) < 2:
-            score = min(score, int(16 + len(novel_tokens) * 2.5))
+            score = min(score, int(12 + len(novel_tokens) * 2.5))
 
-        score = max(10, min(97, int(round(score))))
+        score = max(0, min(97, int(round(score))))
 
         star_breakdown: Dict[str, str] = {
             "Situation": (
@@ -912,10 +950,12 @@ class InterviewPrepAgent:
         """Optional free LLM (Gemini / Groq / Grok) STAR rubric evaluation when configured."""
         data = await generate_json(
             prompt=(
-                "Evaluate this mock interview answer accurately for topical correctness + STAR structure and return strict JSON with keys: "
+                "Evaluate this mock interview answer strictly and accurately for topical correctness + STAR structure and return strict JSON with keys: "
                 "score (int 0-100), star_breakdown (dict with Situation, Task, Action, Result), "
                 "strengths (list of strings), areas_for_improvement (list of strings), "
-                "ideal_response_excerpt (string), suggested_follow_up (string).\n\n"
+                "ideal_response_excerpt (string), suggested_follow_up (string).\n"
+                "Scoring guide: 0 for gibberish, nonsense, or 'I don't know'; 1-25 for off-topic or factually wrong answers; "
+                "26-60 for partial answers; 65-95 for strong, relevant STAR answers.\n\n"
                 f"Question: {question_text}\nCandidate Answer: {user_answer}"
             ),
             system_prompt="You are a fair, accurate technical & HR interview evaluator. Output strict JSON.",
